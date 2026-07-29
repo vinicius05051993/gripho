@@ -1,0 +1,152 @@
+import tools.chatvolt as chatvolt
+from dotenv import load_dotenv
+import os
+import tools.kb as kb
+import tools.extracao as extracao
+from dateutil import parser
+from collections import defaultdict
+import sys
+
+load_dotenv()
+token = os.getenv("CHATVOLT_TOKEN") or chatvolt.TOKEN
+datastore = os.getenv("DATASTORE_ID") or chatvolt.DATASTORE_ID
+
+#pra prod so mostra no log o que seria deletado, usar na primeira vez pra testar rs
+SOMENTE_LOG = True
+#limites pra nao apagar em massa por engano
+LIMITE_ORFAOS_PCT = 10
+LIMITE_ORFAOS_MIN = 5
+#so libera exclusao em massa se rodar manualmente confirmando
+CONFIRMA_EXCLUSAO = os.getenv("CONFIRMA_EXCLUSAO_EM_MASSA", "").lower() == "true"
+#quantos ids mostrar por tipo de erro no resumo final
+AMOSTRA_ERRO = 10
+
+def main ():
+
+    itensexistentes={}
+    datasource = chatvolt.obterTodosDatasources(datastore,token) 
+    dadoskb = kb.getPosts()
+    criar = 0
+    editar = 0
+    excluir = 0
+    nada = 0
+    itensComErro = []
+    for ds in datasource:
+        customid = ds.get("config",{}).get("custom_id","")
+        if customid.lower().startswith("hub:"):
+            itensexistentes[customid]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
+    #guarda o tamanho antes porque a variavel esvazia no loop abaixo
+    totaldestino = len(itensexistentes)
+    print(f"destino: {totaldestino} | origem: {len(dadoskb)}")
+    for i, dk in enumerate(dadoskb, start=1):
+        # pra dexar o log sem travar
+        if i % 25 == 0:
+            print(f"processando {i}/{len(dadoskb)}...")
+        chave = "hub:"+str(dk["id"])
+        if chave in itensexistentes:
+            atualizado = parser.isoparse(dk["data_modificacao"])
+            #esse if valida se o item ja existe e a data de modificação é diferente
+            if parser.isoparse(itensexistentes[chave]["updatedAt"]) < atualizado:
+                idantigo = itensexistentes[chave]["id"]
+                #tira da lista antes de tentar, senao se der erro no envio o item vira orfao e some
+                itensexistentes.pop(chave)
+                try:
+                    criarArtigo(datastore, token, dk)
+                    chatvolt.deletarDatasource(token, idantigo)
+                    editar += 1
+                except Exception as e:
+                    itensComErro.append((chave, str(e)))
+            #esse else valida que o item existe e não tem mudanças
+            else:
+                nada+=1
+                itensexistentes.pop(chave)
+        #esse if é pra criar um registro que não exista
+        else:
+            try:
+                criarArtigo(datastore, token, dk)
+                criar += 1
+            except Exception as e:
+                itensComErro.append((chave, str(e)))
+
+    orfaos = len(itensexistentes)
+    print(f"criar: {criar} | editar: {editar} | nada: {nada} | órfãos: {orfaos}")
+
+    #se o hub voltou vazio provavelmente é a api fora do ar, entao não apaga nada
+    if not dadoskb:
+        print("origem vazia - abortando sem deletar nada")
+        reportarErros(itensComErro)
+        sys.exit(1)
+
+    #muito orfão de uma vez normalmente é bug, entao para e avisa
+    pctdestino = (orfaos / totaldestino * 100) if totaldestino else 0
+    pctorigem = (orfaos / len(dadoskb) * 100) if dadoskb else 0
+    exclusaoemmassa = orfaos >= LIMITE_ORFAOS_MIN and (pctdestino > LIMITE_ORFAOS_PCT or pctorigem > LIMITE_ORFAOS_PCT)
+    if exclusaoemmassa and not CONFIRMA_EXCLUSAO:
+        print(
+            f"órfãos demais: {orfaos} item(ns) = {pctdestino:.0f}% do destino ({totaldestino}) "
+            f"e {pctorigem:.0f}% da origem ({len(dadoskb)}) - abortando sem deletar nada"
+        )
+        print("se a exclusão for real, rodar o workflow manualmente com CONFIRMA_EXCLUSAO_EM_MASSA=true")
+        for chave, dados in itensexistentes.items():
+            print(f"  {chave} -> {dados['id']}")
+        reportarErros(itensComErro)
+        sys.exit(1)
+    if exclusaoemmassa:
+        print(f"exclusão em massa confirmada manualmente: {orfaos} item(ns)")
+
+    for chave, dados in itensexistentes.items():
+        if SOMENTE_LOG:
+            print(f"seria deletado: {chave} -> {dados['id']}")
+            excluir += 1
+        else:
+            try:
+                chatvolt.deletarDatasource(token, dados["id"])
+                excluir += 1
+            except Exception as e:
+                itensComErro.append((chave, str(e)))
+
+    print(f"excluir: {excluir}")
+
+    #só encerra aqui pra um item com erro não impedir os outros de rodar
+    if itensComErro:
+        reportarErros(itensComErro)
+        sys.exit(1)
+
+
+def reportarErros(itensComErro):
+    #chamar antes de qualquer sys.exit, senao as falhas somem do log
+    if not itensComErro:
+        return
+    #agrupa por mensagem, senao erro sistemico enche o log com 300 linhas iguais
+    porerro = defaultdict(list)
+    for chave, erro in itensComErro:
+        porerro[erro].append(chave)
+
+    print(f"\n{len(itensComErro)} falha(s) em {len(porerro)} tipo(s):")
+    for erro, chaves in porerro.items():
+        print(f"  {len(chaves)}x {erro}")
+        print(f"     {', '.join(chaves[:AMOSTRA_ERRO])}" + (" ..." if len(chaves) > AMOSTRA_ERRO else ""))
+
+
+def criarArtigo(datastore,token,artigo):
+    dadoscriar = kb.getPostDetails(artigo)
+    titulo = dadoscriar.get("metadata", {}).get("title", "")
+    html = dadoscriar.get("content", {}).get("html", "")
+    dadosextraido = extracao.extrair_texto_html(html)
+    customid = f"hub:{dadoscriar.get('metadata', {}).get('id')}"
+    metadata = dadoscriar.get("metadata") or {}
+    categoria = (metadata.get("category") or {}).get("name", "")
+    subcategoria = (metadata.get("subcategory") or {}).get("name", "")
+    tags = metadata.get("tags") or []
+    tagsfiltradas = [t for t in tags if t and len(t) <= 25]
+    tagstexto     = [t for t in tags if t and len(t) > 25]
+    prefixo = f"Categoria: {categoria} Subcategoria: {subcategoria} "
+    if tagstexto:
+        prefixo += f"Tags: {', '.join(tagstexto)} "
+    prefixo += f"Título: {titulo} "
+    dadosextraido = prefixo + dadosextraido
+    return chatvolt.criarDatasource(titulo,dadosextraido,customid,artigo["url_detalhes"],tagsfiltradas,datastore,token)  
+  
+
+if __name__ == '__main__':
+    main()

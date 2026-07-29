@@ -284,6 +284,64 @@ def separar_perguntas_respostas(texto: str):
 
     return resultado
 
+
+#segundos de espera por requisicao, sem isso o requests espera pra sempre
+TIMEOUT = 30
+
+def obterTodosDatasources(datastoreid,token,limite=100):
+        headers =   {'Content-Type': 'application/json',
+                    'Authorization': f"Bearer {token}"}
+        url = f"{CHATVOLT_API_URL}datasources/list"
+        offset = 0
+        itens=[]
+        while True:
+            params = {
+                "datastoreId":datastoreid,
+                "limit":limite,
+                "offset":offset,
+            }
+            response = requests.get(url, headers=headers,params=params,timeout=TIMEOUT)
+            response.raise_for_status()
+            resposta = response.json()
+            dados = resposta.get("data",[])
+            if not dados:
+                break
+            itens.extend(dados)
+            offset = offset + limite
+        return itens
+
+def criarDatasource(datastoreid, token, nome, texto, customId, sourceUrl="", tags=None):
+    headers = {
+        'Content-Type': 'application/json',
+        'Authorization': f"Bearer {token}"
+    }
+
+    payload = {
+        "name": nome,
+        "datastoreId": datastoreid,
+        "datasourceText": texto,
+        "type": "file",
+        "config": {
+            "tags": tags or [],
+            "custom_id": customId,
+            "source_url": sourceUrl,
+            "mime_type": "text/plain"
+        }
+    }
+
+    response = requests.post(f"{CHATVOLT_API_URL}datasources", json=payload, headers=headers, timeout=TIMEOUT)
+    response.raise_for_status()
+    return response.json()["id"]
+
+def deletarDatasource(token,id):
+    headers = {
+            'Content-Type': 'application/json',
+            'Authorization': f"Bearer {token}"
+        }
+    response = requests.delete(f"{CHATVOLT_API_URL}datasources/{id}", headers=headers, timeout=TIMEOUT)
+    response.raise_for_status()
+
+
 if __name__ == '__main__':
     resultado = getAll()
     print(resultado)
