@@ -11,8 +11,7 @@ load_dotenv()
 token = os.getenv("CHATVOLT_TOKEN") or chatvolt.TOKEN
 datastore = os.getenv("DATASTORE_ID") or chatvolt.DATASTORE_ID
 
-#pra prod so mostra no log o que seria deletado, usar na primeira vez pra testar rs
-SOMENTE_LOG = True
+
 #limites pra nao apagar em massa por engano
 LIMITE_ORFAOS_PCT = 10
 LIMITE_ORFAOS_MIN = 5
@@ -22,9 +21,8 @@ CONFIRMA_EXCLUSAO = os.getenv("CONFIRMA_EXCLUSAO_EM_MASSA", "").lower() == "true
 AMOSTRA_ERRO = 10
 
 def main ():
-
     itensexistentes={}
-    datasource = chatvolt.obterTodosDatasources(datastore,token) 
+    datasource = chatvolt.obterTodosDatasources(datastore,token)
     dadoskb = kb.getPosts()
     criar = 0
     editar = 0
@@ -32,9 +30,9 @@ def main ():
     nada = 0
     itensComErro = []
     for ds in datasource:
-        customid = ds.get("config",{}).get("custom_id","")
-        if customid.lower().startswith("hub:"):
-            itensexistentes[customid]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
+        idsistemaexterno = ds.get("config",{}).get("idsistemaexterno","")
+        if idsistemaexterno.lower().startswith("baseconhecimento:"):
+            itensexistentes[idsistemaexterno]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
     #guarda o tamanho antes porque a variavel esvazia no loop abaixo
     totaldestino = len(itensexistentes)
     print(f"destino: {totaldestino} | origem: {len(dadoskb)}")
@@ -42,7 +40,7 @@ def main ():
         # pra dexar o log sem travar
         if i % 25 == 0:
             print(f"processando {i}/{len(dadoskb)}...")
-        chave = "hub:"+str(dk["id"])
+        chave = "baseconhecimento:"+str(dk["id"])
         if chave in itensexistentes:
             atualizado = parser.isoparse(dk["data_modificacao"])
             #esse if valida se o item ja existe e a data de modificação é diferente
@@ -95,10 +93,6 @@ def main ():
         print(f"exclusão em massa confirmada manualmente: {orfaos} item(ns)")
 
     for chave, dados in itensexistentes.items():
-        if SOMENTE_LOG:
-            print(f"seria deletado: {chave} -> {dados['id']}")
-            excluir += 1
-        else:
             try:
                 chatvolt.deletarDatasource(token, dados["id"])
                 excluir += 1
@@ -133,7 +127,7 @@ def criarArtigo(datastore,token,artigo):
     titulo = dadoscriar.get("metadata", {}).get("title", "")
     html = dadoscriar.get("content", {}).get("html", "")
     dadosextraido = extracao.extrair_texto_html(html)
-    customid = f"hub:{dadoscriar.get('metadata', {}).get('id')}"
+    idsistemaexterno = f"baseconhecimento:{dadoscriar.get('metadata', {}).get('id')}"
     metadata = dadoscriar.get("metadata") or {}
     categoria = (metadata.get("category") or {}).get("name", "")
     subcategoria = (metadata.get("subcategory") or {}).get("name", "")
@@ -145,7 +139,15 @@ def criarArtigo(datastore,token,artigo):
         prefixo += f"Tags: {', '.join(tagstexto)} "
     prefixo += f"Título: {titulo} "
     dadosextraido = prefixo + dadosextraido
-    return chatvolt.criarDatasource(titulo,dadosextraido,customid,artigo["url_detalhes"],tagsfiltradas,datastore,token)  
+    return chatvolt.criarDatasource(
+        datastoreid=datastore,
+        token=token,
+        nome=titulo,
+        texto=dadosextraido,
+        idsistemaexterno=idsistemaexterno,
+        sourceUrl=artigo["url_detalhes"],
+        tags=tagsfiltradas,
+    )
   
 
 if __name__ == '__main__':
