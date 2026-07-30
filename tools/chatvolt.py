@@ -301,16 +301,20 @@ def obterTodosDatasources(datastoreid,token,limite=100):
                 "offset":offset,
             }
             response = requests.get(url, headers=headers,params=params,timeout=TIMEOUT)
+            
             response.raise_for_status()
             resposta = response.json()
             dados = resposta.get("data",[])
             if not dados:
                 break
             itens.extend(dados)
+            #sem isso o log fica mudo por minutos enquanto pagina o datastore inteiro
+            total = resposta.get("pagination",{}).get("total")
+            print(f"  offset {offset} -> +{len(dados)} (acumulado {len(itens)} de {total})", flush=True)
             offset = offset + limite
         return itens
 
-def criarDatasource(datastoreid, token, nome, texto, customId, sourceUrl="", tags=None):
+def criarDatasource(datastoreid, token, nome, texto, idsistemaexterno, sourceUrl="", tags=None):
     headers = {
         'Content-Type': 'application/json',
         'Authorization': f"Bearer {token}"
@@ -323,11 +327,12 @@ def criarDatasource(datastoreid, token, nome, texto, customId, sourceUrl="", tag
         "type": "file",
         "config": {
             "tags": tags or [],
-            "custom_id": customId,
+            "idsistemaexterno": idsistemaexterno,
             "source_url": sourceUrl,
             "mime_type": "text/plain"
         }
     }
+
 
     response = requests.post(f"{CHATVOLT_API_URL}datasources", json=payload, headers=headers, timeout=TIMEOUT)
     response.raise_for_status()
