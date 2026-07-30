@@ -314,7 +314,8 @@ def obterTodosDatasources(datastoreid,token,limite=100):
             offset = offset + limite
         return itens
 
-def criarDatasource(datastoreid, token, nome, texto, idsistemaexterno, sourceUrl="", tags=None):
+def criarDatasource(datastoreid, token, nome, texto, sistemaexterno, idsistemaexterno,
+                    sourceUrl="", tags=None, tipo=None):
     headers = {
         'Content-Type': 'application/json',
         'Authorization': f"Bearer {token}"
@@ -327,12 +328,16 @@ def criarDatasource(datastoreid, token, nome, texto, idsistemaexterno, sourceUrl
         "type": "file",
         "config": {
             "tags": tags or [],
+            "sistemaexterno": sistemaexterno,
             "idsistemaexterno": idsistemaexterno,
             "source_url": sourceUrl,
             "mime_type": "text/plain"
         }
     }
 
+    #origens com mais de um tipo de conteudo usam isso pra varrer orfaos por tipo
+    if tipo:
+        payload["config"]["tipo"] = tipo
 
     response = requests.post(f"{CHATVOLT_API_URL}datasources", json=payload, headers=headers, timeout=TIMEOUT)
     response.raise_for_status()
