@@ -12,6 +12,8 @@ token = os.getenv("CHATVOLT_TOKEN") or chatvolt.TOKEN
 datastore = os.getenv("DATASTORE_ID") or chatvolt.DATASTORE_ID
 
 
+#marca a procedencia dos datasources que esse pipeline gerencia
+SISTEMA = "baseconhecimento"
 #limites pra nao apagar em massa por engano
 LIMITE_ORFAOS_PCT = 10
 LIMITE_ORFAOS_MIN = 5
@@ -30,9 +32,10 @@ def main ():
     nada = 0
     itensComErro = []
     for ds in datasource:
-        idsistemaexterno = ds.get("config",{}).get("idsistemaexterno","")
-        if idsistemaexterno.lower().startswith("baseconhecimento:"):
-            itensexistentes[idsistemaexterno]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
+        config = ds.get("config") or {}
+        #igualdade exata: com startswith um prefixo vizinho entraria por engano
+        if config.get("sistemaexterno") == SISTEMA:
+            itensexistentes[config.get("idsistemaexterno")]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
     #guarda o tamanho antes porque a variavel esvazia no loop abaixo
     totaldestino = len(itensexistentes)
     print(f"destino: {totaldestino} | origem: {len(dadoskb)}")
@@ -40,7 +43,7 @@ def main ():
         # pra dexar o log sem travar
         if i % 25 == 0:
             print(f"processando {i}/{len(dadoskb)}...")
-        chave = "baseconhecimento:"+str(dk["id"])
+        chave = str(dk["id"])
         if chave in itensexistentes:
             atualizado = parser.isoparse(dk["data_modificacao"])
             #esse if valida se o item ja existe e a data de modificação é diferente
@@ -127,7 +130,7 @@ def criarArtigo(datastore,token,artigo):
     titulo = dadoscriar.get("metadata", {}).get("title", "")
     html = dadoscriar.get("content", {}).get("html", "")
     dadosextraido = extracao.extrair_texto_html(html)
-    idsistemaexterno = f"baseconhecimento:{dadoscriar.get('metadata', {}).get('id')}"
+    idsistemaexterno = str(dadoscriar.get("metadata", {}).get("id"))
     metadata = dadoscriar.get("metadata") or {}
     categoria = (metadata.get("category") or {}).get("name", "")
     subcategoria = (metadata.get("subcategory") or {}).get("name", "")
@@ -144,6 +147,7 @@ def criarArtigo(datastore,token,artigo):
         token=token,
         nome=titulo,
         texto=dadosextraido,
+        sistemaexterno=SISTEMA,
         idsistemaexterno=idsistemaexterno,
         sourceUrl=artigo["url_detalhes"],
         tags=tagsfiltradas,
