@@ -4,9 +4,10 @@ import os
 import tools.kb as kb
 import tools.extracao as extracao
 from dateutil import parser
+from datetime import datetime, timezone
 from collections import defaultdict
 import sys
-
+import tools.resumo as resumo
 load_dotenv()
 token = os.getenv("CHATVOLT_TOKEN") or chatvolt.TOKEN
 datastore = os.getenv("DATASTORE_ID") or chatvolt.DATASTORE_ID
@@ -22,15 +23,21 @@ CONFIRMA_EXCLUSAO = os.getenv("CONFIRMA_EXCLUSAO_EM_MASSA", "").lower() == "true
 #quantos ids mostrar por tipo de erro no resumo final
 AMOSTRA_ERRO = 10
 
-def main ():
+
+class ConteudoIndisponivel(Exception):
+    """O artigo existe no hub mas nao tem corpo pra indexar."""
+
+def sincronizar (contadores,itensComErro):
     itensexistentes={}
     datasource = chatvolt.obterTodosDatasources(datastore,token)
     dadoskb = kb.getPosts()
-    criar = 0
-    editar = 0
-    excluir = 0
-    nada = 0
-    itensComErro = []
+    contadores["editar"] = 0
+    contadores["criar"] = 0
+    contadores["nada"] = 0
+    contadores["orfaos"] = 0
+    contadores["ignorados"] = 0
+    contadores["excluir"] = 0
+   
     for ds in datasource:
         config = ds.get("config") or {}
         #igualdade exata: com startswith um prefixo vizinho entraria por engano
@@ -38,6 +45,8 @@ def main ():
             itensexistentes[config.get("idsistemaexterno")]={"id":ds["id"],"updatedAt":ds["updatedAt"]}
     #guarda o tamanho antes porque a variavel esvazia no loop abaixo
     totaldestino = len(itensexistentes)
+    contadores["totaldestino"]=totaldestino
+    contadores["origem"]=len(dadoskb)
     print(f"destino: {totaldestino} | origem: {len(dadoskb)}")
     for i, dk in enumerate(dadoskb, start=1):
         # pra dexar o log sem travar
@@ -54,23 +63,38 @@ def main ():
                 try:
                     criarArtigo(datastore, token, dk)
                     chatvolt.deletarDatasource(token, idantigo)
-                    editar += 1
+                    contadores["editar"] += 1
+                except ConteudoIndisponivel:
+                    #esvaziaram o artigo no hub: devolve pra lista pra virar
+                    #orfao e sair do indice, protegido pelas travas
+                    itensexistentes[chave] = {"id": idantigo,
+                                              "updatedAt": itensexistentes.get(chave, {}).get("updatedAt")}
+                    contadores["ignorados"] += 1
                 except Exception as e:
                     itensComErro.append((chave, str(e)))
             #esse else valida que o item existe e não tem mudanças
             else:
-                nada+=1
+                contadores["nada"]+=1
                 itensexistentes.pop(chave)
         #esse if é pra criar um registro que não exista
         else:
             try:
                 criarArtigo(datastore, token, dk)
-                criar += 1
+                contadores["criar"] += 1
+            except ConteudoIndisponivel:
+                #nunca chegou no chatvolt, entao nao ha o que apagar. so conta
+                contadores["ignorados"] += 1
             except Exception as e:
                 itensComErro.append((chave, str(e)))
 
     orfaos = len(itensexistentes)
-    print(f"criar: {criar} | editar: {editar} | nada: {nada} | órfãos: {orfaos}")
+    contadores["orfaos"]=len(itensexistentes)
+    print(
+    f"criar: {contadores['criar']} | "
+    f"editar: {contadores['editar']} | "
+    f"nada: {contadores['nada']} | "
+    f"órfãos: {contadores['orfaos']}"
+)
 
     #se o hub voltou vazio provavelmente é a api fora do ar, entao não apaga nada
     if not dadoskb:
@@ -98,16 +122,47 @@ def main ():
     for chave, dados in itensexistentes.items():
             try:
                 chatvolt.deletarDatasource(token, dados["id"])
-                excluir += 1
+                contadores["excluir"] += 1
             except Exception as e:
                 itensComErro.append((chave, str(e)))
 
-    print(f"excluir: {excluir}")
+    print(f"excluir: {contadores['excluir']}")
 
     #só encerra aqui pra um item com erro não impedir os outros de rodar
     if itensComErro:
         reportarErros(itensComErro)
         sys.exit(1)
+
+def main():
+    contadores = {}
+    itensComErro = []
+    inicio = datetime.now(timezone.utc)
+    try:
+        sincronizar(contadores, itensComErro)
+    except Exception as e:
+        #registra pra falha inesperada aparecer no resumo, e relanca pra o
+        #processo sair com codigo != 0 e o job ficar vermelho no actions
+        itensComErro.append(("execucao", str(e)))
+        raise
+    finally:
+        #o finally roda ate com sys.exit, entao toda execucao gera resumo
+        resumo.gravar(
+            integracao_id="kb_chatvolt",
+            integracao_nome="Hub de Conhecimento para ChatVolt",
+            origem="Base de Conhecimento",
+            destino="ChatVolt",
+            grupos=[{
+                "nome": "artigo",
+                "origem": contadores.get("origem", 0),
+                "criar": contadores.get("criar", 0),
+                "editar": contadores.get("editar", 0),
+                "nada": contadores.get("nada", 0),
+                "excluir": contadores.get("excluir", 0),
+                "ignorados": contadores.get("ignorados", 0),
+            }],
+            erros=itensComErro,
+            inicio=inicio,
+        )
 
 
 def reportarErros(itensComErro):
@@ -123,7 +178,6 @@ def reportarErros(itensComErro):
     for erro, chaves in porerro.items():
         print(f"  {len(chaves)}x {erro}")
         print(f"     {', '.join(chaves[:AMOSTRA_ERRO])}" + (" ..." if len(chaves) > AMOSTRA_ERRO else ""))
-
 
 def criarArtigo(datastore,token,artigo):
     dadoscriar = kb.getPostDetails(artigo)
@@ -141,6 +195,11 @@ def criarArtigo(datastore,token,artigo):
     if tagstexto:
         prefixo += f"Tags: {', '.join(tagstexto)} "
     prefixo += f"Título: {titulo} "
+    #medido em 295 artigos: hoje nenhum vem vazio. mas sem essa checagem, um
+    #artigo salvo em branco viraria um datasource so com o prefixo - lixo no
+    #indice, sem ninguem ficar sabendo
+    if not dadosextraido.strip():
+        raise ConteudoIndisponivel(f"artigo sem corpo: {idsistemaexterno}")
     dadosextraido = prefixo + dadosextraido
     return chatvolt.criarDatasource(
         datastoreid=datastore,
@@ -152,7 +211,9 @@ def criarArtigo(datastore,token,artigo):
         sourceUrl=artigo["url_detalhes"],
         tags=tagsfiltradas,
     )
-  
+
+
+
 
 if __name__ == '__main__':
     main()
