@@ -51,13 +51,54 @@ def gravarTabela(tabela, linhas, timestamp, lote_id):
     return caminho
 
 
+def enviarBlob(caminhos):
+    """
+    Sobe os parquet pro Azure Blob. Mesma convencao do modulo do magento:
+    uma pasta por tabela dentro do container.
+
+    Nao levanta excecao: metrica que nao chega e ruim, mas nao pode derrubar
+    o job de sincronizacao, que ja rodou e deu certo.
+    """
+    conexao = os.getenv("AZURE_BLOB_CONNECTION_STRING")
+    if not conexao:
+        print("AZURE_BLOB_CONNECTION_STRING nao definida - parquet so local")
+        return 0
+
+    try:
+        from azure.storage.blob import BlobServiceClient
+    except ImportError:
+        print("azure-storage-blob nao instalado - parquet so local")
+        return 0
+
+    container = os.getenv("AZURE_BLOB_CONTAINER", "landing-gripho")
+    enviados = 0
+    try:
+        cliente = BlobServiceClient.from_connection_string(conexao)
+        for caminho in caminhos:
+            #o caminho relativo dentro de metricas/ ja e a estrutura de pastas
+            destino = os.path.relpath(caminho, PASTA_SAIDA).replace(os.sep, "/")
+            with open(caminho, "rb") as arquivo:
+                cliente.get_blob_client(container, destino).upload_blob(arquivo, overwrite=True)
+            enviados += 1
+    except Exception as e:
+        print(f"falha ao enviar pro blob: {e}")
+    return enviados
+
+
 def converter(resumo):
     lote_id = resumo["lote_id"]
     timestamp = resumo["timestamp"]
 
     execucao = [{coluna: resumo.get(coluna) for coluna in COLUNAS_EXECUCAO}]
+
+    #grupo so vale a pena quando ha mais de um: com um tipo so (o hub tem so
+    #artigo) a linha seria copia da execucao. mesmo criterio da tabela de erros,
+    #que nao gera linha quando nao ha erro
+    grupos = resumo.get("grupos", [])
+    if len(grupos) < 2:
+        grupos = []
     #o lote_id em toda tabela e o que liga as tres no power bi
-    grupos = [dict(g, lote_id=lote_id) for g in resumo.get("grupos", [])]
+    grupos = [dict(g, lote_id=lote_id) for g in grupos]
     erros = [{"lote_id": lote_id,
               "mensagem": e["mensagem"],
               "itens_afetados": e["itens_afetados"],
@@ -79,15 +120,19 @@ def main():
         print(f"nenhum resumo em {PASTA_RESUMOS}/")
         return
 
-    total = 0
+    todos = []
     for caminho in arquivos:
         with open(caminho, encoding="utf-8") as arquivo:
             resumo = json.load(arquivo)
         gerados = converter(resumo)
-        total += len(gerados)
+        todos.extend(gerados)
         print(f"{resumo['lote_id']:<40} {resumo['status']:<8} {len(gerados)} tabela(s)")
 
-    print(f"\n{len(arquivos)} resumo(s) -> {total} arquivo(s) parquet em {PASTA_SAIDA}/")
+    print(f"\n{len(arquivos)} resumo(s) -> {len(todos)} arquivo(s) parquet em {PASTA_SAIDA}/")
+
+    enviados = enviarBlob(todos)
+    if enviados:
+        print(f"{enviados} arquivo(s) enviado(s) pro blob")
 
 
 if __name__ == '__main__':
