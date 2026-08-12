@@ -81,7 +81,7 @@ def build_document_from_sp_post(sp_post: dict, mbtype: str = 'manual') -> dict:
         'initialDate': sp_post.get('initialDate', ''),
         'finishDate': sp_post.get('finishDate', ''),
         'allDay': sp_post.get('allDay', ''),
-        'buttonLink': sp_post.get('buttonLink', ''),
+        'buttonLinkV2': sp_post.get('buttonLinkV2', ''),
     }
     payload = {key: value for key, value in payload.items() if value not in (None, '', [], {})}
 
