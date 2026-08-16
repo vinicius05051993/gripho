@@ -1,6 +1,7 @@
 """
-Le os resumos gravados pelos pipelines e escreve tres tabelas em parquet,
-prontas pro Databricks.
+Le os resumos gravados pelos pipelines e escreve quatro tabelas em parquet,
+prontas pro Databricks (execucoes/grupos/erros resumidas + ocorrencias, o
+detalhe por item).
 
     python metricas.py
 
@@ -11,9 +12,10 @@ migrar pro azure, so este arquivo muda.
 Layout de saida, particionado por data (convencao do hive - o databricks le a
 pasta inteira como uma tabela e consegue pular particoes na consulta):
 
-    metricas/execucoes/ano=2026/mes=08/dia=02/<lote_id>.parquet
-    metricas/grupos/   ano=2026/mes=08/dia=02/<lote_id>.parquet
-    metricas/erros/    ano=2026/mes=08/dia=02/<lote_id>.parquet
+    metricas/execucoes/  ano=2026/mes=08/dia=02/<lote_id>.parquet
+    metricas/grupos/     ano=2026/mes=08/dia=02/<lote_id>.parquet
+    metricas/erros/      ano=2026/mes=08/dia=02/<lote_id>.parquet
+    metricas/ocorrencias/ano=2026/mes=08/dia=02/<lote_id>.parquet
 
 Um arquivo por execucao porque parquet e imutavel: nao da pra acrescentar linha
 num arquivo existente sem reescrever tudo.
@@ -144,10 +146,20 @@ def converter(resumo):
               "amostra": ", ".join(e["amostra"])}
              for e in resumo.get("erros", [])]
 
+    #detalhe por item: 1 linha por item afetado (erro ou ignorado). e o drill das
+    #tabelas resumo - sem teto de amostra e sem parsear string
+    ocorrencias = [{"lote_id": lote_id,
+                    "item": o["item"],
+                    "categoria": o["categoria"],
+                    "motivo": o["motivo"],
+                    "status_code": o.get("status_code")}
+                   for o in resumo.get("ocorrencias", [])]
+
     gerados = [
         gravarTabela("execucoes", execucao, timestamp, lote_id),
         gravarTabela("grupos", grupos, timestamp, lote_id),
         gravarTabela("erros", erros, timestamp, lote_id),
+        gravarTabela("ocorrencias", ocorrencias, timestamp, lote_id),
     ]
     return [c for c in gerados if c]
 

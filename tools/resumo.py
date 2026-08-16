@@ -127,6 +127,14 @@ def gravar(integracao_id, integracao_nome, origem, destino, grupos,
         #alertas na tabela de execucoes e ja definem o status acima
         "alertas": [{"mensagem": mensagem, "severidade": severidade}
                     for mensagem, severidade in alertas],
+        #detalhe por item (1 linha por item afetado, erro ou ignorado): alimenta
+        #a tabela ocorrencias, pro drill sem teto de amostra e sem parsear string
+        "ocorrencias": (
+            [{"item": str(e[0]), "categoria": "erro", "motivo": e[1],
+              "status_code": _statusCode(e)} for e in erros]
+            + [{"item": str(chave), "categoria": "ignorado", "motivo": motivo,
+                "status_code": None} for chave, motivo in ignorados]
+        ),
     }
 
     os.makedirs(PASTA, exist_ok=True)
