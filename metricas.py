@@ -24,11 +24,19 @@ import glob
 import os
 import pandas as pd
 
+try:
+    #so ajuda no local: carrega .env (gitignored) pra rodar sem exportar var na mao.
+    #em producao (actions) as vars vem do ambiente e o dotenv nem precisa existir
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 PASTA_RESUMOS = "resumos"
 PASTA_SAIDA = "metricas"
 
 COLUNAS_EXECUCAO = [
-    "lote_id", "integracao_id", "integracao_nome", "origem", "destino",
+    "lote_id", "run_id", "integracao_id", "integracao_nome", "origem", "destino",
     "timestamp", "duracao_s", "status", "processados", "criados",
     "atualizados", "apagados", "inalterados", "ignorados",
 ]
@@ -47,7 +55,13 @@ def gravarTabela(tabela, linhas, timestamp, lote_id):
     if not linhas:
         return None
     caminho = caminhoParticionado(tabela, timestamp, lote_id)
-    pd.DataFrame(linhas).to_parquet(caminho, index=False)
+    df = pd.DataFrame(linhas)
+    #status_code e inteiro que pode faltar (timeout/erro de conexao nao tem):
+    #Int64 preserva o inteiro com nulo, senao o pandas joga a coluna toda pra
+    #float e o status chega no bi como 401.0
+    if "status_code" in df.columns:
+        df["status_code"] = df["status_code"].astype("Int64")
+    df.to_parquet(caminho, index=False)
     return caminho
 
 
@@ -71,6 +85,12 @@ def enviarBlob(caminhos):
         return 0
 
     container = os.getenv("AZURE_BLOB_CONTAINER", "landing-gripho")
+    #o azure aceita connection string com AccountKey ou no formato SAS
+    #(BlobEndpoint=...;SharedAccessSignature=...). quando vem so a url da conta
+    #seguida do SAS ("https://conta.blob.../;SharedAccessSignature=...") falta a
+    #chave BlobEndpoint= pro parser, entao adiciona
+    if conexao.strip().lower().startswith("http"):
+        conexao = "BlobEndpoint=" + conexao.strip()
     enviados = 0
     try:
         cliente = BlobServiceClient.from_connection_string(conexao)
@@ -89,7 +109,22 @@ def converter(resumo):
     lote_id = resumo["lote_id"]
     timestamp = resumo["timestamp"]
 
-    execucao = [{coluna: resumo.get(coluna) for coluna in COLUNAS_EXECUCAO}]
+    #amostra dos ignorados por motivo, achatada numa string (o power bi nao lida
+    #bem com lista) - e assim "qual item foi ignorado" chega no bi sem precisar
+    #de uma tabela nova, mantendo as tres de hoje
+    ignorados_amostra = "; ".join(
+        f"{d['motivo']}: {', '.join(d['amostra'])}"
+        for d in resumo.get("ignorados_detalhe", []) if d.get("amostra")
+    )
+    #condicoes do lote (origem vazia, trava de exclusao): o status ja pinta a
+    #celula, aqui vai o porque pro drill
+    alertas = "; ".join(
+        f"{a['severidade']}: {a['mensagem']}" for a in resumo.get("alertas", [])
+    )
+    execucao_row = {coluna: resumo.get(coluna) for coluna in COLUNAS_EXECUCAO}
+    execucao_row["ignorados_amostra"] = ignorados_amostra
+    execucao_row["alertas"] = alertas
+    execucao = [execucao_row]
 
     #grupo so vale a pena quando ha mais de um: com um tipo so (o hub tem so
     #artigo) a linha seria copia da execucao. mesmo criterio da tabela de erros,
@@ -101,6 +136,9 @@ def converter(resumo):
     grupos = [dict(g, lote_id=lote_id) for g in grupos]
     erros = [{"lote_id": lote_id,
               "mensagem": e["mensagem"],
+              #status http da falha (401 token expirado, 500...); None quando a
+              #falha nao veio de resposta http (timeout, erro de conexao)
+              "status_code": e.get("status_code"),
               "itens_afetados": e["itens_afetados"],
               #o power bi nao lida bem com lista, entao junta numa string so
               "amostra": ", ".join(e["amostra"])}

@@ -27,7 +27,15 @@ AMOSTRA_ERRO = 10
 class ConteudoIndisponivel(Exception):
     """O artigo existe no hub mas nao tem corpo pra indexar."""
 
-def sincronizar (contadores,itensComErro):
+
+def statusCode(e):
+    #o status http so existe quando a falha veio de uma resposta (401, 500...);
+    #timeout e erro de conexao nao tem response, e ai fica None
+    resposta = getattr(e, "response", None)
+    return getattr(resposta, "status_code", None)
+
+
+def sincronizar (contadores,itensComErro,alertas):
     itensexistentes={}
     datasource = chatvolt.obterTodosDatasources(datastore,token)
     dadoskb = kb.getPosts()
@@ -71,7 +79,7 @@ def sincronizar (contadores,itensComErro):
                                               "updatedAt": itensexistentes.get(chave, {}).get("updatedAt")}
                     contadores["ignorados"] += 1
                 except Exception as e:
-                    itensComErro.append((chave, str(e)))
+                    itensComErro.append((chave, str(e), statusCode(e)))
             #esse else valida que o item existe e não tem mudanças
             else:
                 contadores["nada"]+=1
@@ -85,7 +93,7 @@ def sincronizar (contadores,itensComErro):
                 #nunca chegou no chatvolt, entao nao ha o que apagar. so conta
                 contadores["ignorados"] += 1
             except Exception as e:
-                itensComErro.append((chave, str(e)))
+                itensComErro.append((chave, str(e), statusCode(e)))
 
     orfaos = len(itensexistentes)
     contadores["orfaos"]=len(itensexistentes)
@@ -99,6 +107,9 @@ def sincronizar (contadores,itensComErro):
     #se o hub voltou vazio provavelmente é a api fora do ar, entao não apaga nada
     if not dadoskb:
         print("origem vazia - abortando sem deletar nada")
+        #condicao do lote, nao erro: vira atencao no dashboard (nao sincronizou,
+        #mas nao quebrou nada; costuma ser transitorio)
+        alertas.append(("origem vazia - API do hub possivelmente fora do ar", "atencao"))
         reportarErros(itensComErro)
         sys.exit(1)
 
@@ -114,6 +125,12 @@ def sincronizar (contadores,itensComErro):
         print("se a exclusão for real, rodar o workflow manualmente com CONFIRMA_EXCLUSAO_EM_MASSA=true")
         for chave, dados in itensexistentes.items():
             print(f"  {chave} -> {dados['id']}")
+        #trava de seguranca: bloqueou e exige acao manual -> erro (vermelho),
+        #senao ficaria travado em silencio e os orfaos nunca seriam limpos
+        alertas.append((
+            f"exclusao em massa bloqueada: {orfaos} orfaos = {pctdestino:.0f}% do destino "
+            f"e {pctorigem:.0f}% da origem - rerun manual com CONFIRMA_EXCLUSAO_EM_MASSA=true",
+            "erro"))
         reportarErros(itensComErro)
         sys.exit(1)
     if exclusaoemmassa:
@@ -124,7 +141,7 @@ def sincronizar (contadores,itensComErro):
                 chatvolt.deletarDatasource(token, dados["id"])
                 contadores["excluir"] += 1
             except Exception as e:
-                itensComErro.append((chave, str(e)))
+                itensComErro.append((chave, str(e), statusCode(e)))
 
     print(f"excluir: {contadores['excluir']}")
 
@@ -136,13 +153,14 @@ def sincronizar (contadores,itensComErro):
 def main():
     contadores = {}
     itensComErro = []
+    alertas = []
     inicio = datetime.now(timezone.utc)
     try:
-        sincronizar(contadores, itensComErro)
+        sincronizar(contadores, itensComErro, alertas)
     except Exception as e:
         #registra pra falha inesperada aparecer no resumo, e relanca pra o
         #processo sair com codigo != 0 e o job ficar vermelho no actions
-        itensComErro.append(("execucao", str(e)))
+        itensComErro.append(("execucao", str(e), statusCode(e)))
         raise
     finally:
         #o finally roda ate com sys.exit, entao toda execucao gera resumo
@@ -161,6 +179,7 @@ def main():
                 "ignorados": contadores.get("ignorados", 0),
             }],
             erros=itensComErro,
+            alertas=alertas,
             inicio=inicio,
         )
 
@@ -171,7 +190,9 @@ def reportarErros(itensComErro):
         return
     #agrupa por mensagem, senao erro sistemico enche o log com 300 linhas iguais
     porerro = defaultdict(list)
-    for chave, erro in itensComErro:
+    for item in itensComErro:
+        #aceita (chave, mensagem) ou (chave, mensagem, status_code)
+        chave, erro = item[0], item[1]
         porerro[erro].append(chave)
 
     print(f"\n{len(itensComErro)} falha(s) em {len(porerro)} tipo(s):")

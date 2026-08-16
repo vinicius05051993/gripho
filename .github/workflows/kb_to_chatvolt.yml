@@ -39,7 +39,8 @@ jobs:
         if: always()
         env:
           AZURE_BLOB_CONNECTION_STRING: ${{ secrets.AZURE_BLOB_CONNECTION_STRING }}
-          AZURE_BLOB_CONTAINER: ${{ vars.AZURE_BLOB_CONTAINER }}
+          # default explicito: usa a variable se estiver setada, senao cai no landing-gripho
+          AZURE_BLOB_CONTAINER: ${{ vars.AZURE_BLOB_CONTAINER || 'landing-gripho' }}
         run: |
           pip install -r requirements/metricas.txt
           python metricas.py
