@@ -24,4 +24,6 @@ jobs:
       - name: Executar script Python
         env:
           API_TOKEN: ${{ secrets.API_TOKEN }}
+          CHATVOLT_API_URL: ${{ vars.CHATVOLT_API_URL }}
+          CHATVOLT_API_KEY: ${{ secrets.CHATVOLT_API_KEY }}
         run: python save_chatvolt_messages.py
