@@ -2,8 +2,9 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from html import parser, unescape
+from html import unescape
 from socket import timeout
+from dateutil.parser import isoparse
 
 import requests
 
@@ -80,7 +81,7 @@ def build_document_from_sp_post(sp_post: dict, mbtype: str = 'manual') -> dict:
         'initialDate': sp_post.get('initialDate', ''),
         'finishDate': sp_post.get('finishDate', ''),
         'allDay': sp_post.get('allDay', ''),
-        'buttonLink': sp_post.get('buttonLink', ''),
+        'buttonLinkV2': sp_post.get('buttonLinkV2', ''),
     }
     payload = {key: value for key, value in payload.items() if value not in (None, '', [], {})}
 
@@ -129,82 +130,118 @@ def upsert_documents(
     return response
 
 
-def get_all_opensearch(offset: int, limit: int, mbtype: str = 'all', host: str | None = None, api_key: str | None = None, timeout: int | None = None):
+def get_all_opensearch(
+    offset: int,
+    limit: int,
+    mbtype: str = "all",
+    host: str | None = None,
+    api_key: str | None = None,
+    timeout: int | None = None,
+):
     payload = {
-        'query': '',
-        'offset': offset,
-        'limit': limit,
+        "query": "",
+        "offset": offset,
+        "limit": limit,
     }
 
-    if mbtype != 'all':
-        payload['filters'] = {'mbtype': mbtype}
-        payload['filter_type'] = 'and'
+    print(f"Buscando documentos do OpenSearch com offset={offset}, limit={limit}, mbtype={mbtype}")
+
+    if mbtype != "all":
+        payload["filter_type"] = "and"
+        payload["filters"] = [
+            {
+                "field": "mbtype",
+                "operator": "eq",
+                "value": mbtype,
+                "value_type": "string",
+            }
+        ]
 
     headers = get_headers(api_key)
-    base_timeout = timeout or DATA_IN_USE['timeout']
+    base_timeout = timeout or DATA_IN_USE["timeout"]
     url = get_search_url(host)
 
-    response = requests.post(url, json=payload, headers=headers, timeout=base_timeout)
+    response = requests.post(
+        url,
+        json=payload,
+        headers=headers,
+        timeout=base_timeout,
+    )
     response.raise_for_status()
     return response.json()
 
 
-def getAllOpenSearchIds(mbtype: str = 'all'):
+def getAllOpenSearchIds(mbtype: str = "all"):
     ids = []
-    limit = 200
+    limit = 100
+    page = 0
+    default_date = datetime.now(timezone.utc).isoformat()
 
-    for page in range(0, 100):
+    while True:
         offset = page * limit
+
         try:
             datas = get_all_opensearch(offset, limit, mbtype)
         except requests.RequestException as error:
-            print('Erro ao buscar dados do OpenSearch:', error)
+            print(f"Erro ao buscar dados do OpenSearch: {error}")
             break
 
         documents = _extract_documents(datas)
+
+        print(
+            f"Página={page} Offset={offset} "
+            f"Documentos={len(documents)}"
+        )
+
         if not documents:
             break
 
         for document in documents:
-            payload = document.get('payload', {}) if isinstance(document, dict) else {}
-            item_mbtype = payload.get('mbtype', document.get('mbtype') if isinstance(document, dict) else None)
+            if not isinstance(document, dict):
+                continue
 
-            if mbtype != 'all' and item_mbtype != mbtype:
-                print("Ignorando documento com mbtype diferente:", item_mbtype)
+            payload = document.get("payload", {})
+
+            item_mbtype = payload.get("mbtype") or document.get("mbtype")
+            if mbtype != "all" and item_mbtype != mbtype:
                 continue
 
             document_id = (
-                payload.get('id')
-                or document.get('external_id')
-                or document.get('id')
+                payload.get("id")
+                or document.get("external_id")
+                or document.get("id")
             )
-            if document_id is None:
+
+            if not document_id:
                 continue
 
             publication_date = (
-                payload.get('publication_date')
-                or document.get('publication_date')
-                or document.get('created_at')
-                or datetime.now(timezone.utc).isoformat()
+                payload.get("publication_date")
+                or document.get("publication_date")
+                or document.get("created_at")
+                or default_date
             )
+
             modification_date = (
-                payload.get('modification_date')
-                or document.get('modification_date')
-                or document.get('updated_at')
+                payload.get("modification_date")
+                or document.get("modification_date")
+                or document.get("updated_at")
                 or publication_date
             )
 
-            ids.append(
-                {
-                    'id': str(document_id),
-                    'publication_date': publication_date,
-                    'modification_date': modification_date,
-                }
-            )
+            ids.append({
+                "id": str(document_id),
+                "publication_date": publication_date,
+                "modification_date": modification_date,
+            })
 
+        # terminou a última página
         if len(documents) < limit:
             break
 
+        page += 1
+
+    print(f"Total de IDs encontrados: {len(ids)}")
     return ids
 
 
@@ -307,8 +344,13 @@ def get_text_with_images_and_pdf(html: str) -> str:
     def substituir_img(match):
         nonlocal contador
         src = unescape(match.group(1))
+
+        # Ignora imagens embutidas em Base64
+        if src.lower().startswith("data:image/"):
+            return ""
+
         marcador = f"__ARQ{contador}__"
-        links_substituidos[marcador] = "[" + src + "]"   
+        links_substituidos[marcador] = f"[{src}]"
         contador += 1
         return marcador
 
@@ -411,15 +453,19 @@ def get_tags_from_kb(category, tag_type) -> list:
     return [tag] if tag else []
 
 def integrationStatus(opensearchDatas, spPost):
-    for opensearchData in opensearchDatas:
-        if int(opensearchData['id']) == int(spPost['id']):
-            dateOpensearch = parser.isoparse(opensearchData['modification_date']).replace(microsecond=0)
-            dateSpPost = parser.isoparse(spPost["data_modificacao"]).replace(microsecond=0)
+    sp_id = str(spPost["id"])
 
-            if dateOpensearch < dateSpPost:
-                return {"status": 1, "id": opensearchData["id"]}
-            else:
-                return {"status": 3, "id": opensearchData["id"]}
+    for opensearchData in opensearchDatas:
+        if str(opensearchData["id"]) != sp_id:
+            continue
+
+        date_opensearch = isoparse(opensearchData["modification_date"]).replace(microsecond=0)
+        date_sp = isoparse(spPost["data_modificacao"]).replace(microsecond=0)
+
+        if date_opensearch < date_sp:
+            return {"status": 1, "id": opensearchData["id"]}
+
+        return {"status": 3, "id": opensearchData["id"]}
 
     return {"status": 1, "id": None}
 

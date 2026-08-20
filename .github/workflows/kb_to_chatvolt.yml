@@ -1,0 +1,34 @@
+name: KB to Chatvolt
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirma_exclusao_em_massa:
+        description: 'Liberar exclusão em massa nesta execução'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 * * * *'
+
+jobs:
+  kb-chatvolt:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v3
+
+      - name: Configurar Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências
+        run: pip install -r requirements/kb_chatvolt.txt
+
+      - name: Executar script Python
+        env:
+          CHATVOLT_TOKEN: ${{ secrets.CHATVOLT_TOKEN }}
+          DATASTORE_ID: ${{ secrets.DATASTORE_ID }}
+          CONFIRMA_EXCLUSAO_EM_MASSA: ${{ inputs.confirma_exclusao_em_massa }}
+        run: python kb_chatvolt.py

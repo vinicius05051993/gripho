@@ -3,7 +3,7 @@ name: AEM to Opensearch
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/13 * * * *'
+    - cron: '0 12-21 * * *'
 
 jobs:
   aem-opensearch:
@@ -23,5 +23,5 @@ jobs:
 
       - name: Executar script Python
         env:
-          API_TOKEN: ${{ secrets.API_TOKEN }}
+          KNOWLEDGE_HUB_API_KEY: ${{ secrets.KNOWLEDGE_HUB_API_KEY }}
         run: python aem_opensearch.py

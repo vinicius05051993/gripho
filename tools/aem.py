@@ -136,3 +136,37 @@ def remove_html_tags_and_special_chars(text):
         return text.strip()
     else:
         return ''
+    
+
+def obterConteudoAem(login,senha,id):
+    requests.get(url = author_url + id + '.json')
+
+
+def obterPaginaPublicada(id):
+    """
+    Igual ao getPageContent, mas separa "nao publicado" de "nao consegui saber":
+    404 devolve None, qualquer outra falha levanta excecao.
+    """
+    if 'posts-newsletter' in id:
+        siteName = id.replace('/content/dam/maple-bear/', '')
+    else:
+        siteName = id.replace('/content/dam/maple-bear/posts/', '')
+
+    response = requests.get(f"{public_url_base}/{siteName}.model.json", timeout=30)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.json()
+
+
+def obterPropriedades(id):
+    """
+    Igual ao getContentFragmentProprieties, mas separa "nao existe" (404 -> None)
+    de "nao consegui saber" (qualquer outra falha levanta excecao).
+    """
+    url = author_url + id.replace('content/maple-bear/posts', 'content/dam/maple-bear/posts') + '/jcr:content/data/master.json'
+    response = requests.get(url, auth=credentials, timeout=30)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.json()

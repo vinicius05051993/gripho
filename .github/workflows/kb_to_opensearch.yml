@@ -3,7 +3,7 @@ name: KB to Opensearch
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/17 * * * *'
+    - cron: '30 12-21 * * *'
 
 jobs:
   kb-opensearch:
@@ -23,5 +23,5 @@ jobs:
 
       - name: Executar script Python
         env:
-          API_TOKEN: ${{ secrets.API_TOKEN }}
+          KNOWLEDGE_HUB_API_KEY: ${{ secrets.KNOWLEDGE_HUB_API_KEY }}
         run: python kb_opensearch.py
