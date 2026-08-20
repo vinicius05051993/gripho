@@ -20,32 +20,45 @@ DATA_IN_USE = {
 
 
 def get_upsert_url(host: str | None = None) -> str:
-    configured_host = (host or DATA_IN_USE['host']).strip()
+    configured_host = ((host or DATA_IN_USE['host']) or '').strip()
     if not configured_host:
-        raise ValueError('KNOWLEDGE_HUB_HOST ainda não foi configurado.')
+        raise ValueError(
+            'KNOWLEDGE_HUB_HOST ainda não foi configurado. '
+            'Defina a variável de ambiente KNOWLEDGE_HUB_HOST antes de executar.'
+        )
 
     return configured_host.rstrip('/') + DATA_IN_USE['upsert_path']
 
 
 def get_search_url(host: str | None = None) -> str:
-    configured_host = (host or DATA_IN_USE['host']).strip()
+    configured_host = ((host or DATA_IN_USE['host']) or '').strip()
     if not configured_host:
-        raise ValueError('KNOWLEDGE_HUB_HOST ainda nao foi configurado.')
+        raise ValueError(
+            'KNOWLEDGE_HUB_HOST ainda não foi configurado. '
+            'Defina a variável de ambiente KNOWLEDGE_HUB_HOST antes de executar.'
+        )
 
     return configured_host.rstrip('/') + DATA_IN_USE['search_path']
 
+
 def get_delete_url(host: str | None = None) -> str:
-    configured_host = (host or DATA_IN_USE['host']).strip()
+    configured_host = ((host or DATA_IN_USE['host']) or '').strip()
     if not configured_host:
-        raise ValueError('KNOWLEDGE_HUB_HOST ainda nao foi configurado.')
+        raise ValueError(
+            'KNOWLEDGE_HUB_HOST ainda não foi configurado. '
+            'Defina a variável de ambiente KNOWLEDGE_HUB_HOST antes de executar.'
+        )
 
     return configured_host.rstrip('/') + DATA_IN_USE['delete_path']
 
 
 def get_headers(api_key: str | None = None) -> dict:
-    configured_api_key = (api_key or DATA_IN_USE['api_key']).strip()
+    configured_api_key = ((api_key or DATA_IN_USE['api_key']) or '').strip()
     if not configured_api_key:
-        raise ValueError('KNOWLEDGE_HUB_API_KEY ainda não foi configurado.')
+        raise ValueError(
+            'KNOWLEDGE_HUB_API_KEY ainda não foi configurado. '
+            'Defina a variável de ambiente KNOWLEDGE_HUB_API_KEY antes de executar.'
+        )
 
     return {
         'X-API-Key': configured_api_key,
@@ -524,3 +537,63 @@ def kbSend(kbPost, urlContentAddress):
     print('Manual enviado com sucesso:', response.status_code, response.text, response.json(), json.dumps(request_body))
 
     return document
+
+def build_document_chatvolt_conversation(sp_post: dict, mbtype: str = 'chatvolt_conversation') -> dict:
+    payload = {
+        'id': sp_post['id'],
+        'mbtype': mbtype,
+        'updatedAt': sp_post.get('updatedAt') or '',
+        'lastActivityAt': sp_post.get('lastActivityAt'),
+        'createdAt': sp_post.get('createdAt') or '',
+        'agentId': sp_post.get('agentId') or '',
+        'status': sp_post.get('status') or '',
+        'participantsContacts': sp_post.get('participantsContacts') or [],
+    }
+    _chunk(payload, 'titleConversation', sp_post.get('title') or '')
+    _chunk(payload, 'context', sp_post.get('context') or '')
+    _chunk(payload, 'messages', sp_post.get('messages') or '')
+
+    payload = {k: v for k, v in payload.items() if v not in (None, '', [], {})}
+
+    return build_document(
+        external_id=sp_post['id'],
+        title='',
+        text='',
+        payload=payload,
+    )
+
+def sendChatvoltConversations(dataDocument, host: str | None = None, api_key: str | None = None, timeout: int | None = None):
+    document = build_document_chatvolt_conversation(dataDocument, mbtype='chatvolt_conversation')
+    upsert_documents([document], host=host, api_key=api_key, timeout=timeout)
+    return document
+
+# Limite conservador em BYTES (UTF-8) para caber em document_filters.field_value.
+# Contamos por bytes porque MSSQL varchar (mesmo com collation UTF-8) limita bytes,
+# e caracteres acentuados como 'ã', 'ç', 'é' ocupam 2 bytes em UTF-8.
+CHUNK_SIZE_BYTES = 450
+
+
+def _chunk(payload: dict, prefix: str, value: str) -> None:
+    if not value:
+        return
+
+    encoded = value.encode('utf-8')
+    if len(encoded) <= CHUNK_SIZE_BYTES:
+        payload[prefix] = value
+        return
+
+    chunks: list[str] = []
+    start = 0
+    total = len(encoded)
+    while start < total:
+        end = min(start + CHUNK_SIZE_BYTES, total)
+        # Ajusta o corte para não quebrar no meio de um caractere UTF-8 multibyte.
+        # Bytes de continuação em UTF-8 começam com bits '10xxxxxx' (0x80-0xBF).
+        while end < total and (encoded[end] & 0xC0) == 0x80:
+            end -= 1
+        chunks.append(encoded[start:end].decode('utf-8'))
+        start = end
+
+    for idx, piece in enumerate(chunks):
+        payload[f'{prefix}_{idx:03d}'] = piece
+    payload[f'{prefix}_chunks'] = str(len(chunks))
