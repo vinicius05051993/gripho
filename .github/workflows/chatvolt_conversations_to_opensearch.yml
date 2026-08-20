@@ -1,0 +1,27 @@
+name: Chatvolt conversations to Opensearch
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */1 * * *'
+
+jobs:
+  chatvolt-opensearch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v3
+
+      - name: Configurar Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências
+        run: pip install -r requirements/chatvolt_conversations_opensearch.txt
+
+      - name: Executar script Python
+        env:
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+        run: python save_chatvolt_messages.py
