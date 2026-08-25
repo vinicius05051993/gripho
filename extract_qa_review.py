@@ -53,6 +53,7 @@ rows = [
         "D2",
         "D3",
         "D4",
+        "Média",
     ]
 ]
 
@@ -108,6 +109,26 @@ def extract_school(page, escola_id):
     while len(values) < 4:
         values.append("")
 
+    media = ""
+
+    numeric_values = []
+
+    for v in values:
+        try:
+            numeric_value = float(
+                v.replace("%", "")
+                .replace(",", ".")
+                .strip()
+            )
+
+            numeric_values.append(numeric_value)
+
+        except ValueError:
+            pass
+
+    if numeric_values:
+        media = f"{sum(numeric_values) / len(numeric_values):.2f}%"
+
     return [
         escola,
         url,
@@ -115,6 +136,7 @@ def extract_school(page, escola_id):
         values[1],
         values[2],
         values[3],
+        media,
     ]
 
 
@@ -186,7 +208,7 @@ with sync_playwright() as p:
             )
             continue
 
-        escola, url, d1, d2, d3, d4 = result
+        escola, url, d1, d2, d3, d4, media = result
 
         rows.append([
             escola_id,
@@ -196,6 +218,7 @@ with sync_playwright() as p:
             d2,
             d3,
             d4,
+            media,
         ])
 
         print(
@@ -203,7 +226,8 @@ with sync_playwright() as p:
             f"D1={d1} | "
             f"D2={d2} | "
             f"D3={d3} | "
-            f"D4={d4}",
+            f"D4={d4} | "
+            f"Média={media}",
             flush=True,
         )
 
