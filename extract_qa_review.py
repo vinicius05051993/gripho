@@ -11,6 +11,7 @@ from playwright.sync_api import (
 
 BASE_URL = "https://forms.maplebear.com.br/portal_qa/resultado/{}/"
 
+
 ESCOLA_IDS = [
     111, 117, 76, 104, 120, 110, 856, 273, 89, 38,
     878, 618, 112, 882, 114, 115, 20, 122, 130, 131,
@@ -47,6 +48,7 @@ rows = [
     [
         "escola_id",
         "escola",
+        "url",
         "D1",
         "D2",
         "D3",
@@ -83,12 +85,14 @@ def extract_school(page, escola_id):
     except PlaywrightTimeoutError:
         return None
 
+    # Nome da escola
     escola_element = page.locator(
         ".school-details h3"
     ).first
 
     escola = escola_element.inner_text().strip()
 
+    # Notas dos domínios
     scores = page.locator(
         ".domain-score-value"
     )
@@ -100,11 +104,13 @@ def extract_school(page, escola_id):
             scores.nth(i).inner_text().strip()
         )
 
+    # Garantir exatamente 4 domínios
     while len(values) < 4:
         values.append("")
 
     return [
         escola,
+        url,
         values[0],
         values[1],
         values[2],
@@ -130,7 +136,10 @@ with sync_playwright() as p:
 
     total = len(ESCOLA_IDS)
 
-    for index, escola_id in enumerate(ESCOLA_IDS, start=1):
+    for index, escola_id in enumerate(
+        ESCOLA_IDS,
+        start=1
+    ):
 
         print(
             f"Consultando escola {escola_id} "
@@ -161,6 +170,7 @@ with sync_playwright() as p:
 
             time.sleep(wait_seconds)
 
+        # Continua para a próxima escola
         if result == "403":
             print(
                 "  Ainda retornando 403. "
@@ -176,11 +186,12 @@ with sync_playwright() as p:
             )
             continue
 
-        escola, d1, d2, d3, d4 = result
+        escola, url, d1, d2, d3, d4 = result
 
         rows.append([
             escola_id,
             escola,
+            url,
             d1,
             d2,
             d3,
@@ -196,7 +207,7 @@ with sync_playwright() as p:
             flush=True,
         )
 
-        # Pequeno intervalo entre as requisições
+        # Intervalo aleatório entre requisições
         time.sleep(
             random.uniform(2.0, 5.0)
         )
@@ -204,6 +215,7 @@ with sync_playwright() as p:
     browser.close()
 
 
+# Gera o CSV em memória
 output = io.StringIO()
 
 writer = csv.writer(output)
