@@ -122,6 +122,19 @@ def getAllContentFragment(params):
     data = response.json()
     return data.get("hits", [])
 
+
+def obterFragmentos(params):
+    """
+    Gemea do getAllContentFragment que levanta em vez de exit(): assim uma falha
+    na busca (credencial expirada, 500, timeout) vira erro registrado no resumo
+    com o status http, em vez de matar o processo sem deixar rastro. Os pipelines
+    antigos (aem_turing, aem_opensearch) seguem no getAllContentFragment.
+    """
+    response = requests.get(author_url + query_path, params=params,
+                            auth=credentials, timeout=30)
+    response.raise_for_status()
+    return response.json().get("hits", [])
+
 def remove_html_tags_and_special_chars(text):
     if text:
         text = html.unescape(text)

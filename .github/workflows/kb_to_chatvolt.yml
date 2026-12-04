@@ -32,3 +32,26 @@ jobs:
           DATASTORE_ID: ${{ secrets.DATASTORE_ID }}
           CONFIRMA_EXCLUSAO_EM_MASSA: ${{ inputs.confirma_exclusao_em_massa }}
         run: python kb_chatvolt.py
+
+      # always() porque execucao que falha e justamente a que o dashboard
+      # precisa registrar - sem isso, falha vira silencio
+      - name: Enviar métricas
+        if: always()
+        env:
+          AZURE_BLOB_CONNECTION_STRING: ${{ secrets.AZURE_BLOB_CONNECTION_STRING }}
+          # default explicito: usa a variable se estiver setada, senao cai no landing-gripho
+          AZURE_BLOB_CONTAINER: ${{ vars.AZURE_BLOB_CONTAINER || 'landing-gripho' }}
+        run: |
+          pip install -r requirements/metricas.txt
+          python metricas.py
+
+      # rede de seguranca: se o envio pro blob falhar, o parquet ainda existe
+      # por alguns dias e da pra reenviar
+      - name: Guardar métricas como artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metricas-kb-${{ github.run_id }}
+          path: metricas/
+          retention-days: 7
+          if-no-files-found: ignore

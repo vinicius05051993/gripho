@@ -8,3 +8,11 @@ pr_aem.md
 investiga_aem.py
 limpar_chatvolt.py
 pr_final.md
+pr_metricas.md
+dashboard.py
+dashboard.html
+resumos/
+CONTEXTO.md
+metricas/
+ESPEC_METRICAS.md
+CONTEXTO_METRICAS.md
